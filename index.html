@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>고등어 냥이의 쥐잡기</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="wrap">
+    <h1>🐟 고등어 냥이의 쥐잡기 🐭</h1>
+    <div class="hud">
+      <span>점수 <b id="score">0</b></span>
+      <span>레벨 <b id="level">1</b></span>
+      <span>남은 시간 <b id="time">60</b>초</span>
+      <span>최고점 <b id="best">0</b></span>
+    </div>
+    <div class="controls">
+      <label>
+        난이도
+        <select id="difficulty">
+          <option value="easy">쉬움</option>
+          <option value="normal" selected>보통</option>
+          <option value="hard">어려움</option>
+          <option value="insane">매우 어려움</option>
+        </select>
+      </label>
+      <button id="pause-btn" class="small" type="button" disabled>⏸ 일시정지</button>
+    </div>
+    <div class="stage">
+      <canvas id="game" width="800" height="560"></canvas>
+      <div id="overlay" class="overlay">
+        <h2 id="overlay-title">고등어 냥이의 쥐잡기</h2>
+        <p id="overlay-text">방향키(↑ ↓ ← →)로 고양이를 움직여<br />60초 동안 쥐를 최대한 많이 잡아보세요!</p>
+        <ul class="item-legend">
+          <li>⚡ <b>스피드</b> 10초간 빨라져요</li>
+          <li>🐭 <b>생쥐 떼</b> 5초간 쥐가 우르르</li>
+          <li>🐾 <b>파트너</b> 치즈냥·까망이가 5초간 도와줘요</li>
+          <li>❄️ <b>멈춤</b> 5초간 쥐가 얼어붙어요</li>
+        </ul>
+        <button id="start-btn" type="button">시작하기 (Enter)</button>
+      </div>
+    </div>
+    <p class="help">↑ ↓ ← → 이동 · Enter 시작 · Space 일시정지/재개 · 쥐 1마리 10점 · 50점마다 레벨업</p>
+  </main>
+  <script src="main.js"></script>
+</body>
+</html>
