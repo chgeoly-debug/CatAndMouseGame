@@ -1,8 +1,16 @@
 // ===== 고등어 냥이의 쥐잡기 =====
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
-const W = canvas.width;
-const H = canvas.height;
+// 게임 세계 크기 (화면 비율에 맞춰 resize()가 정해요. 그리기는 모두 이 좌표로 해요)
+let W = 800;
+let H = 560;
+let viewScale = 1; // 화면(CSS px) / 게임 세계 좌표
+let uiScale = 1; // 작은 화면에서 캔버스 글자를 조금 키우는 비율
+
+const stageEl = document.querySelector(".stage");
+const wrapEl = document.querySelector(".wrap");
+const helpEl = document.getElementById("help");
+const isTouch = window.matchMedia("(pointer: coarse)").matches;
 
 const scoreEl = document.getElementById("score");
 const levelEl = document.getElementById("level");
@@ -89,7 +97,166 @@ let effects = { speed: 0, freeze: 0, partner: 0 };
 let itemTimer = 0;
 let levelBanner = 0;
 
-// ---------- 입력 ----------
+// ---------- 화면 크기 맞추기 ----------
+const WORLD_SHORT = 560; // 게임 세계의 짧은 변
+const WORLD_LONG_MAX = 1000; // 게임 세계의 긴 변 최대값
+
+function resize() {
+  const vv = window.visualViewport;
+  const vw = vv ? vv.width : window.innerWidth;
+  const vh = vv ? vv.height : window.innerHeight;
+  const bodyStyle = getComputedStyle(document.body);
+  const wrapStyle = getComputedStyle(wrapEl);
+  const px = (v) => parseFloat(v) || 0;
+  // 게임판 말고 다른 것들(제목, 점수판, 여백 등)이 차지하는 공간
+  const usedW = px(bodyStyle.paddingLeft) + px(bodyStyle.paddingRight) + px(wrapStyle.paddingLeft) + px(wrapStyle.paddingRight);
+  const usedH = px(bodyStyle.paddingTop) + px(bodyStyle.paddingBottom) + wrapEl.offsetHeight - stageEl.offsetHeight;
+  const availW = Math.max(200, vw - usedW);
+  const availH = Math.max(160, vh - usedH);
+  const border = px(getComputedStyle(canvas).borderLeftWidth);
+
+  // 게임 세계 크기: 데스크톱은 원래대로 800×560, 터치 기기는 화면 비율에 맞춰요
+  let newW = 800;
+  let newH = 560;
+  if (isTouch) {
+    const aspect = (availW - border * 2) / (availH - border * 2);
+    if (aspect >= 1) {
+      newH = WORLD_SHORT;
+      newW = Math.round(clamp(WORLD_SHORT * aspect, WORLD_SHORT, WORLD_LONG_MAX));
+    } else {
+      newW = WORLD_SHORT;
+      newH = Math.round(clamp(WORLD_SHORT / aspect, WORLD_SHORT, WORLD_LONG_MAX));
+    }
+  }
+
+  // 화면에 보이는 크기: 남은 공간에 꽉 맞게 (데스크톱은 원래 크기보다 커지지 않게)
+  let scale = Math.min((availW - border * 2) / newW, (availH - border * 2) / newH);
+  if (!isTouch) scale = Math.min(scale, 1);
+  const contentW = Math.floor(newW * scale);
+  const contentH = Math.floor(newH * scale);
+  stageEl.style.width = contentW + border * 2 + "px";
+  stageEl.style.height = contentH + border * 2 + "px";
+
+  // 선명하게: 화면 픽셀 밀도만큼 캔버스 해상도를 올려요
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(contentW * dpr);
+  canvas.height = Math.round(contentH * dpr);
+  ctx.setTransform(canvas.width / newW, 0, 0, canvas.height / newH, 0, 0);
+
+  // 게임 중에 크기가 바뀌면(폰 회전) 모든 위치를 새 크기 비율로 옮겨요
+  if (newW !== W || newH !== H) {
+    const rx = newW / W;
+    const ry = newH / H;
+    for (const o of [cat, ...mice, ...partners, ...items, ...particles, ...popups]) {
+      o.x *= rx;
+      o.y *= ry;
+    }
+    W = newW;
+    H = newH;
+    if (state === "ready" || state === "over") {
+      cat.x = W / 2;
+      cat.y = H / 2;
+    }
+    cat.x = clamp(cat.x, CAT_RADIUS + 6, W - CAT_RADIUS - 6);
+    cat.y = clamp(cat.y, CAT_RADIUS + 10, H - CAT_RADIUS - 4);
+    for (const p of partners) {
+      p.x = clamp(p.x, CAT_RADIUS + 6, W - CAT_RADIUS - 6);
+      p.y = clamp(p.y, CAT_RADIUS + 10, H - CAT_RADIUS - 4);
+    }
+    for (const m of mice) {
+      m.x = clamp(m.x, MOUSE_RADIUS, W - MOUSE_RADIUS);
+      m.y = clamp(m.y, MOUSE_RADIUS, H - MOUSE_RADIUS);
+    }
+  }
+  viewScale = contentW / W;
+  uiScale = clamp(0.85 / viewScale, 1, 1.5);
+  releaseStick();
+}
+
+let resizeQueued = false;
+function queueResize() {
+  if (resizeQueued) return;
+  resizeQueued = true;
+  requestAnimationFrame(() => {
+    resizeQueued = false;
+    resize();
+  });
+}
+window.addEventListener("resize", queueResize);
+window.addEventListener("orientationchange", queueResize);
+if (window.visualViewport) window.visualViewport.addEventListener("resize", queueResize);
+
+// ---------- 입력: 터치 스틱 ----------
+// 화면 아무 곳에나 손가락을 대면 그 자리가 스틱 중심이 되고, 끄는 방향으로 고양이가 움직여요
+const STICK_RADIUS = 55; // 이만큼(CSS px) 끌면 최고 속도
+const STICK_DEADZONE = 8; // 살짝 닿은 정도는 무시
+const stick = { active: false, id: null, ox: 0, oy: 0, x: 0, y: 0 }; // 캔버스 안쪽 기준 CSS px
+
+function pointerPos(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: e.clientX - r.left - canvas.clientLeft, y: e.clientY - r.top - canvas.clientTop };
+}
+
+function releaseStick() {
+  stick.active = false;
+  stick.id = null;
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (state !== "playing" || stick.active) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  e.preventDefault();
+  const p = pointerPos(e);
+  stick.active = true;
+  stick.id = e.pointerId;
+  stick.ox = stick.x = p.x;
+  stick.oy = stick.y = p.y;
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (!stick.active || e.pointerId !== stick.id) return;
+  e.preventDefault();
+  const p = pointerPos(e);
+  stick.x = p.x;
+  stick.y = p.y;
+  // 반경 밖으로 끌면 중심이 손가락을 따라와요 (방향 바꾸기가 쉬워져요)
+  const dx = stick.x - stick.ox;
+  const dy = stick.y - stick.oy;
+  const d = Math.hypot(dx, dy);
+  if (d > STICK_RADIUS) {
+    stick.ox = stick.x - (dx / d) * STICK_RADIUS;
+    stick.oy = stick.y - (dy / d) * STICK_RADIUS;
+  }
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  canvas.addEventListener(type, (e) => {
+    if (e.pointerId === stick.id) releaseStick();
+  });
+}
+// 길게 눌렀을 때 메뉴가 뜨지 않도록
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+// 키보드나 스틱으로 정한 이동 방향 (길이 0~1)
+function getMoveVector() {
+  const kx = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
+  const ky = (keys.ArrowDown ? 1 : 0) - (keys.ArrowUp ? 1 : 0);
+  if (kx || ky) {
+    const len = Math.hypot(kx, ky);
+    return { x: kx / len, y: ky / len };
+  }
+  if (stick.active) {
+    const dx = stick.x - stick.ox;
+    const dy = stick.y - stick.oy;
+    const d = Math.hypot(dx, dy);
+    if (d > STICK_DEADZONE) {
+      const power = Math.min(1, d / STICK_RADIUS);
+      return { x: (dx / d) * power, y: (dy / d) * power };
+    }
+  }
+  return { x: 0, y: 0 };
+}
+
+// ---------- 입력: 키보드 ----------
 window.addEventListener("keydown", (e) => {
   if (e.key in keys) {
     keys[e.key] = true;
@@ -110,7 +277,15 @@ window.addEventListener("keyup", (e) => {
 });
 window.addEventListener("blur", () => {
   for (const k in keys) keys[k] = false;
+  releaseStick();
   if (state === "playing") togglePause(); // 창을 벗어나면 자동 일시정지
+});
+document.addEventListener("visibilitychange", () => {
+  // 폰에서 다른 앱으로 전환하면 자동 일시정지
+  if (document.hidden) {
+    releaseStick();
+    if (state === "playing") togglePause();
+  }
 });
 startBtn.addEventListener("click", () => {
   startBtn.blur();
@@ -139,6 +314,7 @@ function startGame() {
   effects = { speed: 0, freeze: 0, partner: 0 };
   itemTimer = 4;
   levelBanner = 0;
+  releaseStick();
   syncMice();
   state = "playing";
   overlay.classList.add("hidden");
@@ -171,7 +347,7 @@ function endGame() {
   }
   overlayTitle.textContent = "게임 끝! 냐옹~";
   overlayText.innerHTML = msg;
-  startBtn.textContent = "다시하기 (Enter)";
+  startBtn.textContent = isTouch ? "다시하기" : "다시하기 (Enter)";
   overlay.classList.remove("hidden");
   updateHud();
 }
@@ -297,16 +473,15 @@ function update(dt) {
   items = items.filter((it) => it.life > 0);
 
   // 고양이 이동
-  let dx = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
-  let dy = (keys.ArrowDown ? 1 : 0) - (keys.ArrowUp ? 1 : 0);
-  cat.moving = dx !== 0 || dy !== 0;
+  const move = getMoveVector();
+  const power = Math.hypot(move.x, move.y);
+  cat.moving = power > 0;
   const catSpeed = CAT_SPEED * (effects.speed > 0 ? SPEED_BOOST : 1);
   if (cat.moving) {
-    const len = Math.hypot(dx, dy);
-    cat.x += (dx / len) * catSpeed * dt;
-    cat.y += (dy / len) * catSpeed * dt;
-    if (dx !== 0) cat.facing = dx;
-    cat.walk += dt * (effects.speed > 0 ? 20 : 14);
+    cat.x += move.x * catSpeed * dt;
+    cat.y += move.y * catSpeed * dt;
+    if (Math.abs(move.x) > 0.05) cat.facing = Math.sign(move.x);
+    cat.walk += dt * (effects.speed > 0 ? 20 : 14) * Math.max(0.5, power);
   }
   cat.x = clamp(cat.x, CAT_RADIUS + 6, W - CAT_RADIUS - 6);
   cat.y = clamp(cat.y, CAT_RADIUS + 10, H - CAT_RADIUS - 4);
@@ -489,17 +664,18 @@ function drawFloor() {
     }
     ctx.stroke();
   }
-  // 러그
+  // 러그 (세로로 긴 방에서는 러그도 세로로)
+  const rugAngle = H > W ? Math.PI / 2 : 0;
   ctx.save();
   ctx.fillStyle = "#b5545c";
   ctx.beginPath();
-  ctx.ellipse(W / 2, H / 2, 210, 130, 0, 0, Math.PI * 2);
+  ctx.ellipse(W / 2, H / 2, 210, 130, rugAngle, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = "#f2d6a2";
   ctx.lineWidth = 6;
   ctx.setLineDash([14, 10]);
   ctx.beginPath();
-  ctx.ellipse(W / 2, H / 2, 185, 108, 0, 0, Math.PI * 2);
+  ctx.ellipse(W / 2, H / 2, 185, 108, rugAngle, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
 }
@@ -870,17 +1046,18 @@ function drawActiveEffects() {
   if (effects.partner > 0) list.push(["🐾 파트너", effects.partner]);
   if (effects.freeze > 0) list.push(["❄️ 멈춤", effects.freeze]);
 
-  ctx.font = "bold 15px 'Apple SD Gothic Neo', sans-serif";
+  const u = uiScale;
+  ctx.font = `bold ${Math.round(15 * u)}px 'Apple SD Gothic Neo', sans-serif`;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   list.forEach(([label, sec], i) => {
-    const y = 14 + i * 32;
+    const y = 14 + i * 32 * u;
     ctx.fillStyle = "rgba(30, 22, 16, 0.7)";
     ctx.beginPath();
-    ctx.roundRect(12, y, 176, 26, 13);
+    ctx.roundRect(12, y, 176 * u, 26 * u, 13 * u);
     ctx.fill();
     ctx.fillStyle = "#fff6ea";
-    ctx.fillText(`${label}  ${sec.toFixed(1)}초`, 24, y + 13);
+    ctx.fillText(`${label}  ${sec.toFixed(1)}초`, 12 + 12 * u, y + 13 * u);
   });
   ctx.textBaseline = "alphabetic";
 }
@@ -925,8 +1102,40 @@ function draw() {
   if (state === "paused") {
     ctx.fillStyle = "rgba(30, 22, 16, 0.6)";
     ctx.fillRect(0, 0, W, H);
-    drawCenterText("일시정지", "Space 또는 ▶ 재개 버튼으로 계속하기");
+    drawCenterText("일시정지", isTouch ? "▶ 재개 버튼을 눌러 계속하기" : "Space 또는 ▶ 재개 버튼으로 계속하기");
   }
+
+  if (state === "playing" && stick.active) drawStick();
+}
+
+// 터치 스틱: 처음 닿은 곳에 큰 링, 손가락 쪽에 작은 손잡이
+function drawStick() {
+  const k = 1 / viewScale; // CSS px → 게임 세계 좌표
+  const ox = stick.ox * k;
+  const oy = stick.oy * k;
+  let dx = stick.x - stick.ox;
+  let dy = stick.y - stick.oy;
+  const d = Math.hypot(dx, dy);
+  if (d > STICK_RADIUS) {
+    dx = (dx / d) * STICK_RADIUS;
+    dy = (dy / d) * STICK_RADIUS;
+  }
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.fillStyle = "#1e1610";
+  ctx.beginPath();
+  ctx.arc(ox, oy, STICK_RADIUS * k, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 0.6;
+  ctx.strokeStyle = "#fff6ea";
+  ctx.lineWidth = 3 * k;
+  ctx.stroke();
+  ctx.globalAlpha = 0.75;
+  ctx.fillStyle = "#fff6ea";
+  ctx.beginPath();
+  ctx.arc(ox + dx * k, oy + dy * k, 24 * k, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 // ---------- 유틸 & 루프 ----------
@@ -943,6 +1152,14 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 
+// 터치 기기에서는 안내 문구를 터치용으로
+if (isTouch) {
+  overlayText.innerHTML = "화면 아무 곳에나 손가락을 대고 끌어서<br />고양이를 움직여 60초 동안 쥐를 잡아보세요!";
+  helpEl.textContent = "화면을 끌어서 이동 · 쥐 1마리 10점 · 50점마다 레벨업";
+  startBtn.textContent = "시작하기";
+}
+
+resize();
 // 시작 화면에서도 쥐 한 마리가 보이도록
 mice.push(spawnMouse());
 requestAnimationFrame(loop);
